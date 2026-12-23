@@ -312,9 +312,17 @@ async function boot() {
     // Appen öppnar alltid på välkomstfliken (men inte när en inloggningslänk eller annan sida öppnas).
     if (["", "#"].includes(location.hash)) history.replaceState(null, "", "#/");
     say("Kontrollerar inloggning …");
-    await ctx.auth.init();
+    // Den lokala databasen öppnas samtidigt som inloggningen kontrolleras. Svarar servern
+    // inte inom ett par sekunder öppnar appen med senast kända inloggning och kontrollerar
+    // klart i bakgrunden – appen ska aldrig stå och vänta på nätet.
+    const storeReady = Store.open({ base: "./", onProgress: say });
+    storeReady.catch(() => {}); // felet hanteras när den inväntas nedan
+    const authReady = ctx.auth.init().then(() => true, (err) => { ctx.auth.error = err.message; return true; });
+    const authInTime = await Promise.race([authReady, new Promise((r) => setTimeout(() => r(false), 2500))]);
+    if (!authInTime && !ctx.auth.useCachedProfile()) await authReady;
+    const lateAuth = !authInTime && ctx.auth.profile ? ctx.auth.status() : null;
     say("Öppnar den lokala databasen …");
-    ctx.store = await Store.open({ base: "./", onProgress: say });
+    ctx.store = await storeReady;
     applyTheme(ctx.store.settings.theme);
     ctx.sync = new Sync(ctx.store, ctx.cloud, ctx.auth);
     ctx.store.on((type) => {
@@ -322,10 +330,22 @@ async function boot() {
     });
     document.getElementById("boot")?.remove();
     await render();
-    if (ctx.cloud.enabled && ctx.auth.hasAccess()) {
+    let syncing = false;
+    const startSync = () => {
+      if (syncing || !ctx.cloud.enabled || !ctx.auth.hasAccess()) return;
+      syncing = true;
       ctx.sync.flush();
       setInterval(() => ctx.sync.flush(), 120000);
-    }
+    };
+    if (lateAuth) {
+      // Inloggningen blev klar efter att appen öppnats: rita bara om om behörigheten ändrats.
+      authReady.then(() => {
+        if (ctx.auth.status() !== lateAuth) render();
+        else renderChrome();
+        startSync();
+        if (ctx.auth.error) toast(ctx.auth.error, "err", 8000);
+      });
+    } else startSync();
     if (ctx.auth.error) toast(ctx.auth.error, "err", 8000);
   } catch (err) {
     console.error(err);

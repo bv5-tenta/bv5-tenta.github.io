@@ -111,7 +111,7 @@ export class Cloud {
   }
 
   /* ---------- transport ---------- */
-  async raw(path, { method = "GET", body, auth = true, headers = {}, raw = false } = {}) {
+  async raw(path, { method = "GET", body, auth = true, headers = {}, raw = false, timeout } = {}) {
     if (!this.enabled) throw new CloudError("Molnet är inte konfigurerat", 0, "offline");
     const h = { apikey: this.key, ...headers };
     if (auth && this.token) h.Authorization = `Bearer ${this.token}`;
@@ -121,14 +121,31 @@ export class Cloud {
       h["Content-Type"] = h["Content-Type"] || "application/json";
       payload = JSON.stringify(body);
     }
+    // Ett hängande anrop (dåligt nät, servern vaknar) får aldrig låsa appen: avbryt efter en stund.
+    const big = body instanceof Blob || body instanceof ArrayBuffer || body instanceof Uint8Array || raw;
+    const ms = timeout ?? (big ? 60000 : 12000);
+    const ctrl = typeof AbortController === "function" ? new AbortController() : null;
+    const timer = ctrl ? setTimeout(() => ctrl.abort(), ms) : null;
     let res;
     try {
-      res = await fetch(`${this.url}${path}`, { method, headers: h, body: payload });
+      res = await fetch(`${this.url}${path}`, { method, headers: h, body: payload, signal: ctrl?.signal });
     } catch (err) {
-      throw new CloudError("Ingen kontakt med servern. Kontrollera nätverket.", 0, "network", err.message);
+      clearTimeout(timer);
+      const slow = err?.name === "AbortError";
+      throw new CloudError(slow ? "Servern svarar inte just nu. Försök igen om en stund." : "Ingen kontakt med servern. Kontrollera nätverket.", 0, "network", err.message);
     }
-    if (raw) return res;
-    const text = await res.text();
+    if (raw) {
+      clearTimeout(timer);
+      return res;
+    }
+    let text;
+    try {
+      text = await res.text();
+    } catch (err) {
+      throw new CloudError("Servern svarar inte just nu. Försök igen om en stund.", 0, "network", err.message);
+    } finally {
+      clearTimeout(timer);
+    }
     let data = null;
     try {
       data = text ? JSON.parse(text) : null;

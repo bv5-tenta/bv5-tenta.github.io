@@ -33,6 +33,19 @@ export class Auth {
     return this.refreshProfile();
   }
 
+  /** Senast kända profil (sparad vid förra inloggningen) – används när nätet är segt vid start. */
+  useCachedProfile() {
+    if (!this.cloud.enabled || !this.cloud.token) return false;
+    try {
+      const p = JSON.parse(localStorage.getItem("bv5.profile") || "null");
+      if (!p || (this.cloud.userId && p.id !== this.cloud.userId)) return false;
+      this.profile = p;
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   async refreshProfile() {
     try {
       await this.cloud.ensureFresh();
